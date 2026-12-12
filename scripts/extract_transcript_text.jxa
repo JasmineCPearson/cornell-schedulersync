@@ -1,0 +1,126 @@
+ObjC.import('Foundation');
+ObjC.import('AppKit');
+ObjC.import('PDFKit');
+ObjC.import('Vision');
+
+function unwrap(value) {
+  return value ? ObjC.unwrap(value) : '';
+}
+
+function normalizeText(value) {
+  return String(value || '')
+    .replace(/\r\n/g, '\n')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+function loadImageAtPath(path) {
+  const url = $.NSURL.fileURLWithPath($(path));
+  const image = $.NSImage.alloc.initWithContentsOfURL(url);
+
+  if (!image || !image.TIFFRepresentation) {
+    throw new Error('SchedulerSync could not open that transcript image.');
+  }
+
+  return image;
+}
+
+function cgImageFromImage(image) {
+  const bitmap = $.NSBitmapImageRep.imageRepWithData(image.TIFFRepresentation);
+  if (!bitmap || !bitmap.CGImage) {
+    throw new Error('SchedulerSync could not prepare that transcript image for OCR.');
+  }
+
+  return bitmap.CGImage;
+}
+
+function recognizeTextFromCGImage(cgImage) {
+  const request = $.VNRecognizeTextRequest.alloc.init;
+  request.recognitionLevel = $.VNRequestTextRecognitionLevelAccurate;
+  request.usesLanguageCorrection = true;
+  request.minimumTextHeight = 0.01;
+
+  const handler = $.VNImageRequestHandler.alloc.initWithCGImageOptions(cgImage, $({}));
+  const error = Ref();
+  const ok = handler.performRequestsError($.NSArray.arrayWithObject(request), error);
+
+  if (!ok) {
+    throw new Error(
+      normalizeText(unwrap(error[0] && error[0].localizedDescription)) ||
+        'SchedulerSync could not run OCR on that transcript image.',
+    );
+  }
+
+  const observations = ObjC.unwrap(request.results) || [];
+  const lines = observations
+    .map((observation) => {
+      const candidates = ObjC.unwrap(observation.topCandidates(1)) || [];
+      const bestCandidate = candidates[0];
+      return normalizeText(unwrap(bestCandidate && bestCandidate.string));
+    })
+    .filter(Boolean);
+
+  return normalizeText(lines.join('\n'));
+}
+
+function recognizeTextFromImage(image) {
+  return recognizeTextFromCGImage(cgImageFromImage(image));
+}
+
+function extractTextFromImagePath(path) {
+  return recognizeTextFromImage(loadImageAtPath(path));
+}
+
+function extractTextFromPdfPath(path) {
+  const url = $.NSURL.fileURLWithPath($(path));
+  const document = $.PDFDocument.alloc.initWithURL(url);
+
+  if (!document) {
+    throw new Error('SchedulerSync could not open that transcript PDF.');
+  }
+
+  const pageCount = Number(document.pageCount || 0);
+  const pageTexts = [];
+
+  for (let index = 0; index < pageCount; index += 1) {
+    const page = document.pageAtIndex(index);
+    if (!page) {
+      continue;
+    }
+
+    let pageText = normalizeText(unwrap(page.string));
+
+    if (!pageText) {
+      const thumbnail = page.thumbnailOfSizeForBox(
+        $.NSMakeSize(1800, 2400),
+        $.kPDFDisplayBoxMediaBox,
+      );
+      pageText = normalizeText(recognizeTextFromImage(thumbnail));
+    }
+
+    if (pageText) {
+      pageTexts.push(pageText);
+    }
+  }
+
+  return normalizeText(pageTexts.join('\n\n'));
+}
+
+function run(argv) {
+  const path = String(argv[0] || '').trim();
+  if (!path) {
+    throw new Error('SchedulerSync needs a transcript file path to import.');
+  }
+
+  const lowerPath = path.toLowerCase();
+  const extractedText = lowerPath.endsWith('.pdf')
+    ? extractTextFromPdfPath(path)
+    : extractTextFromImagePath(path);
+
+  if (!extractedText) {
+    throw new Error('SchedulerSync could not find readable transcript text in that file.');
+  }
+
+  return extractedText;
+}
