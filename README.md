@@ -1,4 +1,5 @@
 # SchedulerSync
+Cornell Spring 2026 Class Project
 
 SchedulerSync is a course-planning assistant for Cornell students. You tell it your major, the term you're planning, your credit limit, the courses you've already taken, and what kind of semester you want, and it suggests courses and builds draft schedules for you.
 
